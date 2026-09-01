@@ -1,215 +1,168 @@
-# Trend Micro IPS and Qualys VMDR Correlation
+# Trend Micro IPS and Qualys VMDR Mapper
 
-Python utility for collecting Trend Micro Deep Security IPS rule data, correlating rule CVEs with Qualys KnowledgeBase and Host Detection data, and exporting structured Excel reports.
+tmq-map collects Trend Micro Deep Security IPS rules, maps their CVEs to the
+Qualys KnowledgeBase and Host Detection APIs, and creates review-ready Excel
+reports.
 
-## Features
+## What changed in 1.0
 
-- Retrieves Trend Micro computer and contextual IPS rule details.
-- Maps Trend Micro `detectOnly` values correctly:
-  - `true` = Detect Only
-  - `false` = Prevent
-- Downloads and reuses a shared Qualys KnowledgeBase in SQLite.
-- Uses Qualys API v4 for KnowledgeBase and Host Detection.
-- Correlates findings using IP address and overlapping CVEs.
-- Reports `Present in Both`, `Qualys Only`, `Trend Micro Only`, and `Trend Micro Only - No CVE Available`.
-- Optionally creates one unique row per IP address and CVE.
-- Supports complete Trend Micro rule inventory mapped against the Qualys KnowledgeBase.
-- Supports full-estate or selected-IP rule inventory.
-- Retrieves more than 5,000 Trend Micro rules using ID-based search pagination.
-- Displays terminal progress for long operations.
-- Records processing errors in an Excel worksheet.
+- Explicit correlate, inventory, and doctor commands.
+- Full-estate work requires --all; invalid IPs fail instead of widening scope.
+- --refresh-detections refreshes data without discarding the current response.
+- Host Detection cache entries are isolated by Qualys platform and account.
+- KnowledgeBase refreshes use staging tables and an atomic swap.
+- Active Qualys findings are the default; including Fixed is explicit.
+- Mixed Trend Micro modes are reported as partial coverage with per-mode counts.
+- Global Trend Micro rules and Qualys metadata are bulk-loaded and indexed.
+- Excel output is streamed, written atomically, formula-safe, and includes a
+  Summary worksheet.
 
 ## Requirements
 
 - Python 3.10 or later
-- Network access to Trend Micro Deep Security Manager and the Qualys API platform
-- API credentials with appropriate read permissions
+- Network access to Trend Micro Deep Security Manager and Qualys
+- Read-only API credentials for the required endpoints
 
-Install dependencies:
+Install:
 
-```powershell
-python -m pip install -r requirements.txt
-```
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
+~~~
 
-## Environment variables
+For development:
 
-```powershell
+~~~powershell
+python -m pip install -e ".[dev]"
+~~~
+
+## Credentials
+
+Use environment variables or the secure interactive prompts:
+
+~~~powershell
 $env:DSM_URL = "https://DSM_SERVER:4119/api"
 $env:DSM_API_KEY = "YOUR_DSM_API_KEY"
 $env:DSM_API_VERSION = "v1"
-
 $env:QUALYS_URL = "https://qualysapi.qualys.eu"
 $env:QUALYS_USERNAME = "YOUR_QUALYS_USERNAME"
 $env:QUALYS_PASSWORD = "YOUR_QUALYS_PASSWORD"
-
 $env:QUALYS_COMMON_KB_FILE = "C:\DSMReports\Cache\qualys_knowledgebase.sqlite"
-```
+~~~
 
-Do not commit credentials, vulnerability reports, logs, caches, or customer data to Git.
+Avoid passing passwords or API keys on the command line because they can appear
+in shell history and process listings.
 
-## Standard IP correlation
+## Preflight check
 
-```powershell
-python .\trendmicro_qualys_reworked_v12.py `
-    --ip "10.131.17.156" `
-    --common-kb "C:\DSMReports\Cache\qualys_knowledgebase.sqlite" `
-    --detection-cache-hours 0 `
-    --qualys-ip-batch-size 1 `
-    --timeout 300 `
-    --dsm-insecure `
-    --output "C:\DSMReports\10.131.17.156_Correlation.xlsx"
-```
+Validate credentials, TLS, API access, and the local KB before a long run:
 
-Normal-mode workbook sheets:
+~~~powershell
+tmq-map doctor
+~~~
 
-- `Trend Micro Computer Rules`
-- `Qualys Correlation`
-- `Errors`
+Use trusted CA certificates in production. --dsm-insecure and
+--qualys-insecure are intended only for controlled testing.
 
-## IP CVE Instances worksheet
+## Correlation report
 
-Use `--ip-cve-instances` to create one consolidated row for every unique IP address and CVE combination:
+One IP:
 
-```powershell
-python .\trendmicro_qualys_reworked_v12.py `
-    --ip "10.131.17.156" `
-    --ip-cve-instances `
-    --common-kb "C:\DSMReports\Cache\qualys_knowledgebase.sqlite" `
-    --detection-cache-hours 0 `
-    --qualys-ip-batch-size 1 `
-    --timeout 300 `
-    --dsm-insecure `
-    --output "C:\DSMReports\10.131.17.156_IP_CVE_Instances.xlsx"
-```
+~~~powershell
+tmq-map correlate --ip 10.131.17.156 --refresh-detections --ip-cve-instances --output C:\DSMReports\10.131.17.156_Correlation.xlsx
+~~~
 
-The added `IP CVE Instances` sheet includes the IP, hostname, CVE, source, Qualys QIDs and metadata, Trend Micro rules and raw modes, and Prevent, Detect Only, and Off indicators.
+Multiple IPs can be supplied by repeating --ip, using comma-separated values,
+or using --ip-file.
 
-## Trend Micro rule inventory only
+Full estate:
 
-### Full DSM estate
+~~~powershell
+tmq-map correlate --all --output C:\DSMReports\Full_Estate_Correlation.xlsx
+~~~
 
-Inventories the complete Trend Micro IPS rule catalog, evaluates application state across the DSM estate, and maps rule CVEs to the complete local Qualys KnowledgeBase. Qualys Host Detection is not called in this mode.
+By default, Qualys requests only New, Active, and Re-Opened findings. To include
+historical fixed findings:
 
-```powershell
-python .\trendmicro_qualys_reworked_v12.py `
-    --trend-rule-inventory-only `
-    --common-kb "C:\DSMReports\Cache\qualys_knowledgebase.sqlite" `
-    --timeout 300 `
-    --dsm-insecure `
-    --output "C:\DSMReports\Full_Estate_Rule_Inventory.xlsx"
-```
+~~~powershell
+tmq-map correlate --ip 10.131.17.156 --finding-status all
+~~~
 
-### Selected IPs
+The default granularity is one row per IP and QID. Preserve the relationship
+between port, protocol, and status with:
 
-```powershell
-python .\trendmicro_qualys_reworked_v12.py `
-    --trend-rule-inventory-only `
-    --rule-inventory-ip "10.131.17.156" `
-    --common-kb "C:\DSMReports\Cache\qualys_knowledgebase.sqlite" `
-    --timeout 300 `
-    --dsm-insecure `
-    --output "C:\DSMReports\10.131.17.156_Rule_Inventory.xlsx"
-```
+~~~powershell
+tmq-map correlate --ip 10.131.17.156 --granularity instance
+~~~
 
-Repeat `--rule-inventory-ip` or provide comma-separated addresses for multiple IPs.
+Correlation workbook sheets:
 
-Rule-inventory workbook sheets:
+- Summary
+- Trend Micro Computer Rules
+- Qualys Correlation
+- optional IP CVE Instances
+- Errors
 
-- `Trend Micro Rule Inventory`
-- `Qualys KB Inventory`
-- `Errors`
+## Rule inventory
 
-## Qualys KnowledgeBase behavior
+Selected IP:
 
-The path supplied through `--common-kb` must point to the SQLite KnowledgeBase created by this script, not a raw Qualys XML file.
+~~~powershell
+tmq-map inventory --ip 10.131.17.156 --output C:\DSMReports\10.131.17.156_Rule_Inventory.xlsx
+~~~
 
-The script refreshes the full KB when:
+Full DSM estate:
 
-- `--refresh-kb` is supplied
-- the SQLite `qid` table is empty
-- the recorded refresh time is older than `--kb-max-age-hours`
+~~~powershell
+tmq-map inventory --all --output C:\DSMReports\Full_Estate_Rule_Inventory.xlsx
+~~~
 
-The default maximum age is 24 hours. To keep using an existing database for a longer period:
+When the local Qualys KB is fresh, inventory mode does not prompt for Qualys
+credentials or call Host Detection.
 
-```powershell
---kb-max-age-hours 87600
-```
+Inventory workbook sheets:
 
-To force a full refresh:
+- Summary
+- Trend Micro Rule Inventory
+- Qualys KB Inventory
+- Errors
 
-```powershell
---refresh-kb
-```
+## Cache behavior
 
-## Correlation logic
+--detection-cache-hours 4 reuses Host Detection data for four hours.
+--refresh-detections ignores prior entries but still uses and stores responses
+downloaded during the current run.
 
-A match requires:
+The cache source fingerprint includes the Qualys hostname and username. A KB
+bound to a different Qualys source is rejected; use a separate --common-kb
+file for each subscription.
 
-1. The same IP address
-2. At least one CVE shared by the Qualys QID and Trend Micro rule
+The full KB is refreshed when:
 
-Statuses:
+- --refresh-kb is supplied;
+- the KB is empty; or
+- it is older than --kb-max-age-hours.
 
-- **Present in Both**: same IP and overlapping CVE
-- **Qualys Only**: Qualys detected the QID but no Trend Micro CVE matched
-- **Trend Micro Only**: Trend Micro has a CVE-associated rule but Qualys did not report a matching QID for the IP
-- **Trend Micro Only - No CVE Available**: the Trend Micro rule has no CVE for reliable correlation
+Refreshes do not modify active KB tables until the complete XML document has
+been parsed successfully.
 
-## Rule-mode logic
+## Existing commands
 
-The script reads the raw contextual Trend Micro value without calculating effective mode:
+trendmicro_qualys_reworked_v12.py remains as a compatibility wrapper and prints
+a deprecation warning. New automation should use tmq-map.
 
-```text
-detectOnly=true  -> Detect Only
-detectOnly=false -> Prevent
-```
+Existing reports are not overwritten unless --overwrite is supplied.
 
-## Global rule pagination
+## Development checks
 
-The Trend Micro list endpoint is capped at 5,000 records. The script retrieves the complete catalog using:
+~~~powershell
+python -m pytest
+python -m ruff check .
+python -m mypy tmq_mapper
+~~~
 
-```text
-POST /api/intrusionpreventionrules/search
-```
+Do not commit credentials, vulnerability reports, logs, caches, or customer
+data. Review generated reports before operational use because API fields and
+permissions can vary by DSM version and Qualys subscription.
 
-It repeatedly requests records with an ID greater than the last retrieved Rule ID until DSM returns an empty page.
-
-## TLS options
-
-These options disable certificate validation and should only be used for controlled testing:
-
-```text
---dsm-insecure
---qualys-insecure
-```
-
-Use trusted CA certificates for production wherever possible.
-
-## Useful options
-
-```text
---ip                         IP filter for normal correlation
---ip-file                    Text file containing IP addresses
---ip-cve-instances           Add one unique IP+CVE worksheet
---trend-rule-inventory-only  Run global catalog and KB inventory mode
---rule-inventory-ip          Scope inventory application checks to selected IPs
---common-kb                  Shared Qualys SQLite KnowledgeBase path
---refresh-kb                 Force full Qualys KB refresh
---kb-max-age-hours           Maximum Qualys KB cache age
---detection-cache-hours      Maximum Host Detection cache age
---qualys-ip-batch-size       IPs per Host Detection request
---timeout                    API request timeout
---dsm-insecure               Disable DSM TLS verification
---qualys-insecure            Disable Qualys TLS verification
---output                     Excel output path
-```
-
-Display all options:
-
-```powershell
-python .\trendmicro_qualys_reworked_v12.py --help
-```
-
-## Disclaimer
-
-Review generated reports before operational use. API fields and permissions can vary by Trend Micro DSM version and Qualys subscription configuration.
