@@ -62,8 +62,29 @@ Validate credentials, TLS, API access, and the local KB before a long run:
 tmq-map doctor
 ~~~
 
-Use trusted CA certificates in production. --dsm-insecure and
---qualys-insecure are intended only for controlled testing.
+## TLS and self-signed certificates
+
+The safest way to connect to a server that uses a private or self-signed
+certificate is to supply its PEM certificate or internal CA chain:
+
+~~~powershell
+tmq-map doctor --dsm-ca-bundle C:\Certificates\dsm-ca.pem
+tmq-map correlate --ip 10.131.17.156 --dsm-ca-bundle C:\Certificates\dsm-ca.pem
+~~~
+
+The bundle paths can also be configured once with `DSM_CA_BUNDLE` and
+`QUALYS_CA_BUNDLE` environment variables.
+
+For temporary testing, disable certificate verification for one service:
+
+~~~powershell
+tmq-map doctor --dsm-insecure
+tmq-map correlate --ip 10.131.17.156 --dsm-insecure
+~~~
+
+If both DSM and Qualys use untrusted certificates, `--insecure` disables
+verification for both APIs. Insecure mode still uses HTTPS, but it cannot
+verify the server identity and should only be used on a trusted network.
 
 ## Correlation report
 

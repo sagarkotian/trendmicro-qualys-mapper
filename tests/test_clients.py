@@ -1,6 +1,6 @@
 import unittest
 
-from tmq_mapper.clients import ACTIVE_STATUSES, QualysClient
+from tmq_mapper.clients import ACTIVE_STATUSES, DSMClient, QualysClient
 
 
 class ClientTests(unittest.TestCase):
@@ -23,6 +23,17 @@ class ClientTests(unittest.TestCase):
                 client._validate_next_url("https://attacker.example/api/next")
             with self.assertRaisesRegex(RuntimeError, "untrusted"):
                 client._validate_next_url("https://qualys.example:444/api/next")
+
+    def test_insecure_setting_is_applied_to_session(self) -> None:
+        with DSMClient("https://dsm.example", "key", "v1", 30, False) as client:
+            self.assertIs(client.verify, False)
+            self.assertIs(client.session.verify, False)
+
+    def test_ca_bundle_is_applied_to_session(self) -> None:
+        with DSMClient(
+            "https://dsm.example", "key", "v1", 30, "C:/certs/internal-ca.pem"
+        ) as client:
+            self.assertEqual(client.session.verify, "C:/certs/internal-ca.pem")
 
 
 if __name__ == "__main__":

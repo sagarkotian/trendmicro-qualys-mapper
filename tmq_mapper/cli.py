@@ -35,11 +35,32 @@ def _add_connection_arguments(parser: argparse.ArgumentParser) -> None:
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--timeout", type=int, default=300, help="Read timeout in seconds")
-    parser.add_argument("--dsm-insecure", action="store_true", help="Disable DSM TLS verification")
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Disable TLS certificate verification for both APIs (testing only)",
+    )
+    parser.add_argument(
+        "--dsm-insecure",
+        action="store_true",
+        help="Disable DSM TLS certificate verification (testing only)",
+    )
+    parser.add_argument(
+        "--dsm-ca-bundle",
+        default=os.getenv("DSM_CA_BUNDLE"),
+        metavar="PEM_FILE",
+        help="PEM certificate/CA bundle used to verify DSM",
+    )
     parser.add_argument(
         "--qualys-insecure",
         action="store_true",
-        help="Disable Qualys TLS verification",
+        help="Disable Qualys TLS certificate verification (testing only)",
+    )
+    parser.add_argument(
+        "--qualys-ca-bundle",
+        default=os.getenv("QUALYS_CA_BUNDLE"),
+        metavar="PEM_FILE",
+        help="PEM certificate/CA bundle used to verify Qualys",
     )
 
 
@@ -180,6 +201,34 @@ def _validate_numbers(args: argparse.Namespace) -> None:
             raise ValueError("--cache-retention-hours cannot be negative")
 
 
+def _tls_verify(args: argparse.Namespace, service: str) -> bool | str:
+    """Return the Requests TLS verification setting for one API service."""
+    insecure = args.insecure or getattr(args, f"{service}_insecure")
+    bundle_value = getattr(args, f"{service}_ca_bundle")
+    if insecure and bundle_value:
+        raise ValueError(
+            f"--{service}-ca-bundle cannot be combined with --insecure "
+            f"or --{service}-insecure"
+        )
+    if not bundle_value:
+        return not insecure
+    bundle = Path(bundle_value).expanduser().resolve()
+    if not bundle.is_file():
+        raise ValueError(f"{service.upper()} CA bundle does not exist: {bundle}")
+    return str(bundle)
+
+
+def _warn_insecure(**services: bool | str) -> None:
+    insecure = [name for name, verify in services.items() if verify is False]
+    if insecure:
+        print(
+            "Warning: TLS certificate verification is disabled for "
+            + ", ".join(name.upper() for name in insecure)
+            + ". Use only on trusted networks.",
+            file=sys.stderr,
+        )
+
+
 def _refresh_kb_if_needed(
     args: argparse.Namespace,
     kb: KnowledgeBase,
@@ -205,20 +254,23 @@ def _doctor(args: argparse.Namespace) -> int:
     qualys_user = _required(args.qualys_user, "Qualys username: ")
     qualys_password = _secret(args.qualys_password, "Qualys password: ")
     source_id = source_fingerprint(qualys_url, qualys_user)
+    dsm_verify = _tls_verify(args, "dsm")
+    qualys_verify = _tls_verify(args, "qualys")
+    _warn_insecure(dsm=dsm_verify, qualys=qualys_verify)
     with (
         DSMClient(
             dsm_url,
             dsm_key,
             args.dsm_version,
             args.timeout,
-            not args.dsm_insecure,
+            dsm_verify,
         ) as dsm,
         QualysClient(
             qualys_url,
             qualys_user,
             qualys_password,
             args.timeout,
-            not args.qualys_insecure,
+            qualys_verify,
         ) as qualys,
         KnowledgeBase(Path(args.common_kb).expanduser().resolve()) as kb,
     ):
@@ -244,6 +296,8 @@ def run(args: argparse.Namespace) -> int:
     dsm_url = _required(args.dsm_url, "DSM URL: ")
     dsm_key = _secret(args.dsm_key, "DSM API key: ")
     kb_path = Path(args.common_kb).expanduser().resolve()
+    dsm_verify = _tls_verify(args, "dsm")
+    _warn_insecure(dsm=dsm_verify)
 
     try:
         with ExitStack() as stack:
@@ -253,7 +307,7 @@ def run(args: argparse.Namespace) -> int:
                     dsm_key,
                     args.dsm_version,
                     args.timeout,
-                    not args.dsm_insecure,
+                    dsm_verify,
                 )
             )
             kb = stack.enter_context(KnowledgeBase(kb_path))
@@ -269,6 +323,8 @@ def run(args: argparse.Namespace) -> int:
                 qualys_user = _required(args.qualys_user, "Qualys username: ")
                 qualys_password = _secret(args.qualys_password, "Qualys password: ")
                 source_id = source_fingerprint(qualys_url, qualys_user)
+                qualys_verify = _tls_verify(args, "qualys")
+                _warn_insecure(qualys=qualys_verify)
                 statuses = (
                     ALL_STATUSES
                     if getattr(args, "finding_status", "active") == "all"
@@ -280,7 +336,7 @@ def run(args: argparse.Namespace) -> int:
                         qualys_user,
                         qualys_password,
                         args.timeout,
-                        not args.qualys_insecure,
+                        qualys_verify,
                         statuses,
                     )
                 )

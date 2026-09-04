@@ -3,11 +3,13 @@ from __future__ import annotations
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from typing import Any, TypeVar
+from typing import Any, TypeAlias, TypeVar
 from urllib.parse import urlparse
 
 import requests
+import urllib3
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import InsecureRequestWarning
 from urllib3.util.retry import Retry
 
 from .utils import clean_port, first, listify, rule_id
@@ -15,6 +17,7 @@ from .utils import clean_port, first, listify, rule_id
 ACTIVE_STATUSES = ("New", "Active", "Re-Opened")
 ALL_STATUSES = ACTIVE_STATUSES + ("Fixed",)
 TClient = TypeVar("TClient", bound="RestClient")
+TLSVerify: TypeAlias = bool | str
 
 
 class RestClient:
@@ -23,7 +26,7 @@ class RestClient:
         base_url: str,
         headers: dict[str, str],
         timeout: int,
-        verify: bool,
+        verify: TLSVerify,
         auth: tuple[str, str] | None = None,
     ) -> None:
         if timeout <= 0:
@@ -36,7 +39,12 @@ class RestClient:
             raise ValueError("API URLs must use HTTPS unless insecure mode is explicit")
         self.timeout = timeout
         self.verify = verify
+        if verify is False:
+            # Insecure mode is an explicit CLI choice. Avoid emitting the same
+            # warning for every API request; the CLI prints one clear warning.
+            urllib3.disable_warnings(InsecureRequestWarning)
         self.session = requests.Session()
+        self.session.verify = verify
         self.session.headers.update(headers)
         self.session.auth = auth
         retry = Retry(
@@ -71,7 +79,7 @@ class DSMClient(RestClient):
         api_key: str,
         version: str,
         timeout: int,
-        verify: bool,
+        verify: TLSVerify,
     ) -> None:
         normalized = url.rstrip("/")
         if not normalized.endswith("/api"):
@@ -174,7 +182,7 @@ class QualysClient(RestClient):
         username: str,
         password: str,
         timeout: int,
-        verify: bool,
+        verify: TLSVerify,
         statuses: Sequence[str] = ACTIVE_STATUSES,
     ) -> None:
         unknown = set(statuses) - set(ALL_STATUSES)
